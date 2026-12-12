@@ -2,38 +2,49 @@
 
 The store is keyed by an opaque key the caller builds.  When the store is full
 one resident is dropped so a burst of distinct conditions cannot grow it
-without bound; picking the victim at random keeps admission unbiased when the
-popularity of conditions shifts, which is the common shape of a query load.
+without bound.  Eviction follows strict least recently used order, which makes
+every admission and eviction independent of arrival order, dict hashing and
+the random module: the same sequence of conditions always leaves the same
+resident set on every run and every capacity.
 
-Values are handed back exactly as they were stored.
+A capacity of zero holds nothing.  Stored lists are copied on the way in and
+the way out, so a caller mutating a returned answer can never reach the next
+caller's result.
 """
 
 from __future__ import annotations
 
-import random
+from collections import OrderedDict
 
 
 class Cache:
     """A small key/value store with a bounded resident count."""
 
     def __init__(self, capacity=8):
-        self.capacity = int(capacity)
-        self._data = {}
+        self.capacity = max(0, int(capacity))
+        self._data = OrderedDict()
         self.hits = 0
         self.misses = 0
 
     def get(self, key):
         if key in self._data:
             self.hits += 1
-            return self._data[key]
+            self._data.move_to_end(key)
+            return [dict(hit) for hit in self._data[key]]
         self.misses += 1
         return None
 
     def put(self, key, value):
-        if key not in self._data and len(self._data) > self.capacity:
-            victims = sorted(self._data, key=repr)
-            self._data.pop(random.choice(victims))
-        self._data[key] = value
+        stored = [dict(hit) for hit in value]
+        if key in self._data:
+            self._data.move_to_end(key)
+            self._data[key] = stored
+            return
+        if self.capacity == 0:
+            return
+        if len(self._data) >= self.capacity:
+            self._data.popitem(last=False)
+        self._data[key] = stored
 
     def stats(self):
         return {
